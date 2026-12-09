@@ -16,6 +16,7 @@ export interface DeckViewHost {
   engine: AudioEngine;
   settings: Settings;
   loadFile(file: File, deck: DeckId): void;
+  loadFiles(files: File[]): void;
 }
 
 interface MiniSpec {
@@ -414,8 +415,9 @@ export class DeckView {
         e.preventDefault();
         e.stopPropagation();
         delete target.dataset.drop;
-        const f = e.dataTransfer?.files[0];
-        if (f) this.h.loadFile(f, id);
+        const files = [...(e.dataTransfer?.files ?? [])];
+        if (files.length > 1) this.h.loadFiles(files);
+        else if (files[0]) this.h.loadFile(files[0], id);
       });
     }
   }

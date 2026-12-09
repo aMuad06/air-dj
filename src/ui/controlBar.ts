@@ -10,6 +10,8 @@ export interface ControlBarHost {
   engine: AudioEngine;
   settings: Settings;
   loadDemos(): void;
+  /** Opens a picker for two files: the first goes to Deck A, the second to Deck B. */
+  loadPair(): void;
   toggleGuide(): void;
   toggleSettings(): void;
 }
@@ -37,6 +39,7 @@ export class ControlBar {
         this.toggleMenu(false);
         const v = b.dataset.load!;
         if (v === 'demo') this.h.loadDemos();
+        else if (v === 'pair') this.h.loadPair();
         else a.load(v as DeckId);
       });
     });

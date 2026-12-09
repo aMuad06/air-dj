@@ -39,6 +39,7 @@
           <div class="menu glass" id="load-menu" role="menu" aria-label="Load" hidden>
             <button class="menu__item" role="menuitem" data-load="A"><span class="dot dot--a" aria-hidden="true"></span>File to Deck A<kbd>[</kbd></button>
             <button class="menu__item" role="menuitem" data-load="B"><span class="dot dot--b" aria-hidden="true"></span>File to Deck B<kbd>]</kbd></button>
+            <button class="menu__item" role="menuitem" data-load="pair"><span class="dot dot--a" aria-hidden="true"></span><span class="dot dot--b" aria-hidden="true" style="margin-left:-8px"></span>Two songs, one per deck</button>
             <button class="menu__item" role="menuitem" data-load="demo"><span class="dot" aria-hidden="true"></span>Demo tracks on both</button>
           </div>
         </div>
@@ -88,7 +89,7 @@
         <div class="drop-target__half" data-deck="B"><span>Drop to load Deck B</span></div>
       </div>
 
-      <input type="file" id="file-input" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.oga,.opus,.flac,.webm" hidden />
+      <input type="file" id="file-input" accept="audio/*,video/mp4,video/quicktime,video/webm,.mp3,.wav,.m4a,.mp4,.m4v,.mov,.aac,.ogg,.oga,.opus,.flac,.webm" multiple hidden />
 
       <!-- Start screen -->
       <main class="start" id="start">
@@ -111,6 +112,7 @@
             </label>
             <button class="btn btn--ghost" id="btn-keys">Use keyboard and mouse only</button>
           </div>
+          <p class="start__note start__note--tight">Mix your own songs too: MP3, WAV, M4A, MP4 video, OGG or FLAC. Load two at once from the Load menu, or drop them on the decks.</p>
           <p class="start__note">Video and audio are processed on your device and never leave it.</p>
         </div>
       </main>

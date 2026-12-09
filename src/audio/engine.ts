@@ -284,7 +284,7 @@ export class AudioEngine implements DeckHost {
     let artist = '';
     if (source instanceof File) {
       bytes = await source.arrayBuffer();
-      title = source.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ');
+      title = source.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').replace(/\s*[([](official )?(music )?(video|audio|lyrics?|hd|4k)[)\]]\s*/gi, ' ').trim() || source.name;
       const m = /^(.+?)\s+-\s+(.+)$/.exec(title);
       if (m) [artist, title] = [m[1], m[2]];
     } else {

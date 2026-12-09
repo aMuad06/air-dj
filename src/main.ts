@@ -12,7 +12,8 @@ import { loadSettings, saveSettings, type Settings } from './store';
 import { FeatureExtractor, type HandFeatures, type Side, type TwoHandFeatures } from './gestures/features';
 import { sensitivityScale } from './gestures/config';
 import { Tracker, type RawHand } from './tracker';
-import { handLines, twoLines } from './ui/readout';
+import { handLines, practiceText, twoLines, type HandStatus } from './ui/readout';
+import { GestureMapper } from './mapping';
 import { ControlBar } from './ui/controlBar';
 import { DeckView } from './ui/decks';
 import { $, hydrate } from './ui/dom';
@@ -91,10 +92,11 @@ class App {
   readonly features = new FeatureExtractor();
   feats: Partial<Record<Side, HandFeatures>> = {};
   two: TwoHandFeatures | null = null;
+  readonly mapper: GestureMapper;
   private detecting = false;
   private stats = { fps: 0, lastFrame: 0 };
   private lastDebug = 0;
-  private loadTarget: DeckId = 'A';
+  private loadTarget: DeckId | 'pair' = 'A';
   private masterHeld = false;
   private lastFrame = performance.now();
 
@@ -114,6 +116,7 @@ class App {
       engine: this.engine,
       settings,
       loadFile: (f: File, d: DeckId) => void self.loadFile(f, d),
+      loadFiles: (fs: File[]) => self.loadFiles(fs),
     };
     this.views = { A: new DeckView('A', viewHost), B: new DeckView('B', viewHost) };
     $('waves').append(this.views.A.lane, this.views.B.lane);
@@ -122,6 +125,7 @@ class App {
       engine: this.engine,
       settings,
       loadDemos: () => void this.loadDemos(),
+      loadPair: () => this.openPair(),
       toggleGuide: () => states.showToast('The gesture guide arrives with the gestures.'),
       toggleSettings: () => this.panel.toggle(),
     });
@@ -132,6 +136,15 @@ class App {
       replayTutorial: () => {},
     });
     this.renderer = new Renderer(canvas, this.engine, this.views);
+    this.mapper = new GestureMapper({
+      actions: this.actions,
+      engine: this.engine,
+      settings,
+      views: this.views,
+      toScreen: (x, y) => this.toScreen(x, y),
+      dismiss: () => this.dismiss(),
+      onEvent: () => {},
+    });
     this.engine.decks.A.onChange = () => this.panel.syncGrid();
     this.engine.decks.B.onChange = () => this.panel.syncGrid();
     this.applySettings();
@@ -160,6 +173,30 @@ class App {
 
   // ---------- Loading ----------
 
+  /** One picker, two songs: the first file goes to Deck A, the second to Deck B. */
+  openPair() {
+    this.loadTarget = 'pair';
+    fileInput.value = '';
+    fileInput.click();
+  }
+
+  /** Loads several files at once: A then B. Extra files are ignored. */
+  loadFiles(files: File[]) {
+    const list = files.filter(isMediaFile);
+    if (!list.length) {
+      states.showToast('Choose audio or video files (MP3, WAV, M4A, MP4…)');
+      return;
+    }
+    if (list.length === 1) {
+      states.showToast('Pick two songs to fill both decks. Loaded one on Deck A.');
+      void this.loadFile(list[0], 'A');
+      return;
+    }
+    void this.loadFile(list[0], 'A');
+    void this.loadFile(list[1], 'B');
+    if (list.length > 2) states.showToast(`Loaded the first two of ${list.length} files`);
+  }
+
   openFile(deck: DeckId) {
     this.loadTarget = deck;
     fileInput.value = '';
@@ -167,8 +204,10 @@ class App {
   }
 
   onFileChosen() {
-    const f = fileInput.files?.[0];
-    if (f) void this.loadFile(f, this.loadTarget);
+    const files = [...(fileInput.files ?? [])];
+    if (!files.length) return;
+    if (this.loadTarget === 'pair' || files.length > 1) this.loadFiles(files);
+    else void this.loadFile(files[0], this.loadTarget);
   }
 
   async loadFile(file: File, deck: DeckId, force = false) {
@@ -191,7 +230,15 @@ class App {
       const again = { label: 'Choose another file', run: () => this.openFile(deck) };
       const cancel = { label: 'Cancel', run: () => {} };
       if (err instanceof DecodeError) {
-        states.showNotice({ title: 'That file couldn’t be decoded', body: `Your browser can’t read “${name}”. Try an MP3, WAV or M4A file.`, primary: again, secondary: cancel });
+        const video = /\.(mp4|m4v|mov|webm)$/i.test(name);
+        states.showNotice({
+          title: 'That file couldn’t be decoded',
+          body: video
+            ? `Your browser can’t read the audio in “${name}”. It may have no sound track or use an unsupported codec. Try another file or an MP3 or M4A.`
+            : `Your browser can’t read “${name}”. Try an MP3, WAV, M4A or MP4 file.`,
+          primary: again,
+          secondary: cancel,
+        });
       } else {
         states.showNotice({ title: 'The track didn’t load', body: 'Something went wrong reading it. Check your connection or try another file.', primary: again, secondary: cancel });
       }
@@ -278,8 +325,9 @@ class App {
       e.preventDefault();
       depth = 0;
       target.hidden = true;
-      const f = e.dataTransfer?.files[0];
-      if (f) void this.loadFile(f, e.clientX > window.innerWidth / 2 ? 'B' : 'A');
+      const files = [...(e.dataTransfer?.files ?? [])];
+      if (files.length > 1) this.loadFiles(files);
+      else if (files[0]) void this.loadFile(files[0], e.clientX > window.innerWidth / 2 ? 'B' : 'A');
     });
     // Deck-specific drops stop propagation, so hide the overlay for those too.
     document.addEventListener('drop', () => (target.hidden = true), true);
@@ -399,6 +447,7 @@ class App {
     const out = this.features.update(this.raw, performance.now(), aspect);
     this.feats = out.hands;
     this.two = out.two;
+    this.mapper.update(out.hands, out.two, performance.now());
     const t = performance.now();
     if (this.stats.lastFrame) this.stats.fps += (1000 / Math.max(1, t - this.stats.lastFrame) - this.stats.fps) * 0.1;
     this.stats.lastFrame = t;
@@ -415,6 +464,24 @@ class App {
     if (settings.mirror) x = W - x;
     return [x, (H - vh * scale) / 2 + ny * vh * scale];
   };
+
+  /** Wave: closes the topmost thing. Returns a label for the toast, or ''. */
+  dismiss(): string {
+    if (this.panel.isOpen) {
+      this.panel.toggle(false);
+      return 'Closed settings';
+    }
+    if (states.toastOpen) {
+      states.hideToast();
+      return 'Dismissed';
+    }
+    return '';
+  }
+
+  private status(side: Side): HandStatus {
+    const r = this.mapper.rec[side];
+    return { state: r.phase, gesture: r.describe(), deck: this.mapper.deckFor(side) };
+  }
 
   // ---------- Debug ----------
 
@@ -447,11 +514,28 @@ class App {
       const head = [
         `${this.stats.fps.toFixed(0).padStart(3)} fps  tracking (${tracker.delegate})   ${tracker.inferenceMs.toFixed(1)} ms inference   ${this.engine.outputLatencyMs.toFixed(1)} ms audio output`,
       ];
-      const lines = this.mode === 'camera' ? [...head, ...handLines(this.feats.left, 'left'), ...handLines(this.feats.right, 'right'), ...twoLines(this.two, '')] : [`${this.engine.outputLatencyMs.toFixed(1)} ms audio output`];
+      const lines =
+        this.mode === 'camera'
+          ? [...head, ...handLines(this.feats.left, 'left', this.status('left')), ...handLines(this.feats.right, 'right', this.status('right')), ...twoLines(this.two, this.mapper.two.describe())]
+          : [`${this.engine.outputLatencyMs.toFixed(1)} ms audio output`];
       this.debug.textContent = lines.join('\n');
+    }
+    const practice = $('practice');
+    const showPractice = settings.practice && this.mode === 'camera';
+    if (practice.hidden === showPractice) practice.hidden = !showPractice;
+    if (showPractice && now - this.lastPractice > 100) {
+      this.lastPractice = now;
+      practice.textContent = '';
+      for (const side of ['left', 'right'] as Side[]) {
+        const col = document.createElement('div');
+        col.textContent = practiceText(this.feats[side], side, this.status(side));
+        practice.append(col);
+      }
     }
     requestAnimationFrame((t) => this.frame(t));
   }
+
+  private lastPractice = 0;
 
   private onResize() {
     this.renderer.resize(window.innerWidth, window.innerHeight);
@@ -460,6 +544,11 @@ class App {
     const waves = $('waves');
     root.setProperty('--waves-h', waves.hidden ? '0px' : `${waves.offsetHeight + 8}px`);
   }
+}
+
+/** Audio files, plus video containers whose sound track we can decode (MP4, MOV, WebM). */
+function isMediaFile(f: File): boolean {
+  return f.type.startsWith('audio/') || f.type.startsWith('video/') || /\.(mp3|wav|m4a|mp4|m4v|mov|aac|ogg|oga|opus|flac|webm)$/i.test(f.name);
 }
 
 let app: App | null = null;
