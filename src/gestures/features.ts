@@ -385,7 +385,12 @@ class HandState {
 
     // ---- Pinches ----
     const P = G.pinch;
-    const pinch = FINGERS.map((f) => clamp01((P.open - dist(world[4], world[f.tip]) / handSize) / (P.open - P.closed))) as HandFeatures['pinch'];
+    const pinch = FINGERS.map((f) => {
+      const reach = dist(world[0], world[f.tip]) / Math.max(1e-4, dist(world[0], world[f.mcp]));
+      const s = clamp01((P.open - dist(world[4], world[f.tip]) / handSize) / (P.open - P.closed));
+      // A finger curled into the palm can't be pinching, however close the thumb is.
+      return reach < P.minReach ? Math.min(s, P.exit - 0.01) : s;
+    }) as HandFeatures['pinch'];
     const enter = Math.min(0.95, P.enter / Math.sqrt(sens));
     let pf = this.pinchFinger;
     if (pf >= 0 && pinch[pf] < P.exit) pf = -1;
@@ -406,7 +411,7 @@ class HandState {
     // ---- Fingers ----
     const F = G.fingers;
     const ext = this.ext;
-    const thumbD = dist(world[4], world[5]) / handSize;
+    const thumbD = dist(world[4], world[9]) / handSize;
     ext[0] = thumbD > (ext[0] ? F.thumbExit : F.thumbEnter);
     FINGERS.forEach((f, i) => {
       const ratio = dist(world[0], world[f.tip]) / Math.max(1e-4, dist(world[0], world[f.pip]));

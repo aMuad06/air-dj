@@ -1,10 +1,12 @@
 // Canvas draw loop: waveforms (one canvas pair per deck) and the full-screen
-// stage canvas, which carries the hand skeleton and, later, the HUDs.
+// stage canvas, which carries the hand skeleton and the gesture HUDs.
 import type { AudioEngine } from './audio/engine';
 import type { DeckId } from './audio/deck';
 import { HAND_CONNECTIONS, type P3 } from './tracker';
 import type { DeckView } from './ui/decks';
+import { HudRenderer } from './ui/hud';
 import { deckColors, WaveformView } from './ui/waveform';
+import type { Hud } from './mapping';
 
 const MAX_DPR = 2;
 
@@ -18,6 +20,7 @@ export class Renderer {
   width = 0;
   height = 0;
   private waves: Record<DeckId, WaveformView>;
+  private hud: HudRenderer;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -27,10 +30,12 @@ export class Renderer {
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) throw new Error('Canvas 2D unavailable');
     this.ctx = ctx;
+    const colors = { A: deckColors('A'), B: deckColors('B') };
     this.waves = {
-      A: new WaveformView(views.A.mainCanvas, views.A.overviewCanvas, deckColors('A')),
-      B: new WaveformView(views.B.mainCanvas, views.B.overviewCanvas, deckColors('B')),
+      A: new WaveformView(views.A.mainCanvas, views.A.overviewCanvas, colors.A),
+      B: new WaveformView(views.B.mainCanvas, views.B.overviewCanvas, colors.B),
     };
+    this.hud = new HudRenderer(ctx, colors);
   }
 
   resize(width: number, height: number) {
@@ -44,6 +49,10 @@ export class Renderer {
 
   drawWaveforms() {
     for (const id of ['A', 'B'] as DeckId[]) this.waves[id].draw(this.engine.decks[id], this.views[id].zoom);
+  }
+
+  drawHud(hud: Hud, reducedMotion: boolean) {
+    this.hud.draw(hud, reducedMotion, performance.now());
   }
 
   clearStage() {

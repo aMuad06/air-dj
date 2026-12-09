@@ -509,6 +509,12 @@ class App {
       });
       this.renderer.drawSkeleton(hands, this.toScreen);
     }
+    if (this.mode === 'camera') {
+      this.renderer.drawHud(this.mapper.hud, reducedMotion);
+      // Keep the panels' highlighted control in step with the hands.
+      for (const d of ['A', 'B'] as DeckId[]) this.views[d].activeSlot = this.mapper.slot[d];
+      this.handHints(now);
+    }
     if (!this.debug.hidden && now - this.lastDebug > 100) {
       this.lastDebug = now;
       const head = [
@@ -536,6 +542,24 @@ class App {
   }
 
   private lastPractice = 0;
+  private lastHandsAt = 0;
+  private trackingSince = 0;
+
+  /** Quiet status line when tracking runs but no hands (or only poor ones) are visible. */
+  private handHints(now: number) {
+    if (!this.detecting) return;
+    if (!this.trackingSince) this.trackingSince = now;
+    const hands = Object.values(this.feats);
+    if (hands.length) this.lastHandsAt = now;
+    if (states.noticeOpen) return;
+    if (now - this.lastHandsAt > 1500 && now - this.trackingSince > 1500) {
+      states.setHint('No hands detected. Raise both hands in front of the camera.', { tone: 'warn' });
+    } else if (hands.length && hands.every((h) => h!.quality !== 'good')) {
+      states.setHint(hands.some((h) => h!.quality === 'partial') ? 'Part of your hand is out of frame. Step back a little.' : 'Tracking is unsure. Try more light or a plainer background.', { tone: 'warn' });
+    } else if (hands.length) {
+      states.setHint(null);
+    }
+  }
 
   private onResize() {
     this.renderer.resize(window.innerWidth, window.innerHeight);

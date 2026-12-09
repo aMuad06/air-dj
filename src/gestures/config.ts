@@ -46,6 +46,9 @@ export const GESTURES = {
     exit: 0.5,
     /** The pinching finger must be this much stronger than the next strongest (avoids index/middle confusion). */
     margin: 0.12,
+    /** A pinching finger must reach out: fingertip-to-wrist over knuckle-to-wrist above this.
+        A finger curled into the palm under the thumb (e.g. holding up a "2") is not a pinch. */
+    minReach: 1.05,
     /** A single-hand clutch waits this long before applying changes, so a two-hand crossfader can claim it. */
     armMs: 140,
   },
@@ -54,8 +57,8 @@ export const GESTURES = {
     /** Finger counts as extended when tip-to-wrist / pip-to-wrist exceeds this (enter / exit). */
     extendEnter: 1.22,
     extendExit: 1.1,
-    /** Thumb counts as extended when thumb tip to index base (hs) exceeds this (enter / exit). */
-    thumbEnter: 0.62,
+    /** Thumb counts as extended when thumb tip to middle-finger base (hs) exceeds this (enter / exit). */
+    thumbEnter: 0.6,
     thumbExit: 0.5,
     /** Thumbs up/down: thumb direction must be within this many degrees of vertical. */
     thumbVerticalDeg: 40,

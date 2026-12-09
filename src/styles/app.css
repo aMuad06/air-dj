@@ -90,7 +90,9 @@ kbd {
 }
 
 .stage {
-  z-index: var(--z-canvas);
+  /* Above the decks so HUD rings stay visible over them; never takes clicks. */
+  z-index: var(--z-stage);
+  pointer-events: none;
   opacity: 0;
   transition: opacity var(--duration-slow) var(--ease-out);
 }

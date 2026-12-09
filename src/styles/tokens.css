@@ -83,6 +83,7 @@
   --z-canvas: 1;
   --z-hud: 10;
   --z-bar: 20;
+  --z-stage: 25;
   --z-panel: 30;
   --z-overlay: 40;
 }
