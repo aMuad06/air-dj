@@ -9,7 +9,10 @@ import { AudioEngine, DecodeError } from './audio/engine';
 import { CameraError, cameraSupported, startCamera, type CameraErrorKind } from './camera';
 import { Renderer } from './render';
 import { loadSettings, saveSettings, type Settings } from './store';
+import { FeatureExtractor, type HandFeatures, type Side, type TwoHandFeatures } from './gestures/features';
+import { sensitivityScale } from './gestures/config';
 import { Tracker, type RawHand } from './tracker';
+import { handLines, twoLines } from './ui/readout';
 import { ControlBar } from './ui/controlBar';
 import { DeckView } from './ui/decks';
 import { $, hydrate } from './ui/dom';
@@ -54,7 +57,14 @@ function preloadTracker(): Promise<void> {
   return trackerLoading;
 }
 // Only the downloads happen up front; the GPU graph starts with the camera.
-if (cameraSupported() && typeof WebAssembly !== 'undefined') tracker.prefetch((p) => (trackerProgress = p)).catch(() => {});
+if (cameraSupported() && typeof WebAssembly !== 'undefined') {
+  tracker
+    .prefetch((p) => {
+      trackerProgress = p;
+      if (app?.mode === 'camera' && !tracker.ready) states.setProgress(p);
+    })
+    .catch(() => {});
+}
 
 const UNSUPPORTED =
   'Your browser can’t use the camera here. Open the site in a recent Chrome, Edge, Safari or Firefox over HTTPS, or use the keyboard and mouse.';
@@ -77,7 +87,13 @@ class App {
   readonly panel: SettingsPanel;
   readonly renderer: Renderer;
   mode: 'camera' | 'keys' = 'keys';
-  hands: RawHand[] = [];
+  raw: RawHand[] = [];
+  readonly features = new FeatureExtractor();
+  feats: Partial<Record<Side, HandFeatures>> = {};
+  two: TwoHandFeatures | null = null;
+  private detecting = false;
+  private stats = { fps: 0, lastFrame: 0 };
+  private lastDebug = 0;
   private loadTarget: DeckId = 'A';
   private masterHeld = false;
   private lastFrame = performance.now();
@@ -134,6 +150,7 @@ class App {
   private applySettings(patch: Partial<Settings> = settings) {
     const e = this.engine;
     e.quantize = settings.quantize;
+    this.features.sensitivity = sensitivityScale(settings.sensitivity);
     if (patch.tempoRange !== undefined) e.setTempoRange(settings.tempoRange / 100);
     if (patch.keyLock !== undefined) e.setKeyLock(settings.keyLock);
     states.app.dataset.video = settings.showVideo ? 'on' : 'off';
@@ -350,6 +367,55 @@ class App {
     if (msg && /range|first|No track|set|cleared|BPM|Tap|Quantize|Key lock|Stopped|Synced|matched|Drop/.test(msg)) states.showToast(msg);
   }
 
+  // ---------- Detection (once per camera frame) ----------
+
+  startDetection() {
+    if (this.detecting) return;
+    this.detecting = true;
+    const hasRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+    if (hasRVFC) {
+      const onFrame = (now: number) => {
+        this.processFrame(now);
+        video.requestVideoFrameCallback(onFrame);
+      };
+      video.requestVideoFrameCallback(onFrame);
+    } else {
+      let last = -1;
+      const poll = (now: number) => {
+        if (video.currentTime !== last) {
+          last = video.currentTime;
+          this.processFrame(now);
+        }
+        requestAnimationFrame(poll);
+      };
+      requestAnimationFrame(poll);
+    }
+  }
+
+  private processFrame(now: number) {
+    if (this.mode !== 'camera' || !tracker.ready) return;
+    this.raw = tracker.detect(video, now);
+    const aspect = (video.videoWidth || 16) / (video.videoHeight || 9);
+    const out = this.features.update(this.raw, performance.now(), aspect);
+    this.feats = out.hands;
+    this.two = out.two;
+    const t = performance.now();
+    if (this.stats.lastFrame) this.stats.fps += (1000 / Math.max(1, t - this.stats.lastFrame) - this.stats.fps) * 0.1;
+    this.stats.lastFrame = t;
+  }
+
+  /** Maps image coordinates to screen pixels, matching object-fit: cover and the mirror setting. */
+  toScreen = (nx: number, ny: number): [number, number] => {
+    const W = this.renderer.width;
+    const H = this.renderer.height;
+    const vw = video.videoWidth || 16;
+    const vh = video.videoHeight || 9;
+    const scale = Math.max(W / vw, H / vh);
+    let x = (W - vw * scale) / 2 + nx * vw * scale;
+    if (settings.mirror) x = W - x;
+    return [x, (H - vh * scale) / 2 + ny * vh * scale];
+  };
+
   // ---------- Debug ----------
 
   private debug = $('debug');
@@ -369,8 +435,20 @@ class App {
     this.bar.update(dt);
     this.renderer.drawWaveforms();
     this.renderer.clearStage();
-    if (!this.debug.hidden) {
-      this.debug.textContent = `${this.engine.outputLatencyMs.toFixed(1)} ms audio output`;
+    if (this.mode === 'camera' && settings.showSkeleton) {
+      const hands = (['left', 'right'] as Side[]).flatMap((s) => {
+        const h = this.feats[s];
+        return h ? [{ points: h.points, dim: h.quality !== 'good' }] : [];
+      });
+      this.renderer.drawSkeleton(hands, this.toScreen);
+    }
+    if (!this.debug.hidden && now - this.lastDebug > 100) {
+      this.lastDebug = now;
+      const head = [
+        `${this.stats.fps.toFixed(0).padStart(3)} fps  tracking (${tracker.delegate})   ${tracker.inferenceMs.toFixed(1)} ms inference   ${this.engine.outputLatencyMs.toFixed(1)} ms audio output`,
+      ];
+      const lines = this.mode === 'camera' ? [...head, ...handLines(this.feats.left, 'left'), ...handLines(this.feats.right, 'right'), ...twoLines(this.two, '')] : [`${this.engine.outputLatencyMs.toFixed(1)} ms audio output`];
+      this.debug.textContent = lines.join('\n');
     }
     requestAnimationFrame((t) => this.frame(t));
   }
@@ -494,6 +572,7 @@ function loadTracker(a: App): Promise<void> {
   const ready = () => {
     states.setProgress(null);
     states.setHint(null);
+    a.startDetection();
   };
   if (tracker.ready) {
     ready();
