@@ -1,62 +1,517 @@
-// Entry point (step 1): camera feed and tracked hands on screen.
+// Entry point: start flow, keyboard, file loading and the per-frame loop.
 import '@fontsource-variable/inter';
 import './styles/tokens.css';
 import './styles/app.css';
 
-import { startCamera } from './camera';
-import { HAND_CONNECTIONS, Tracker, type RawHand } from './tracker';
+import { Actions } from './actions';
+import type { DeckId } from './audio/deck';
+import { AudioEngine, DecodeError } from './audio/engine';
+import { CameraError, cameraSupported, startCamera, type CameraErrorKind } from './camera';
+import { Renderer } from './render';
+import { loadSettings, saveSettings, type Settings } from './store';
+import { Tracker, type RawHand } from './tracker';
+import { ControlBar } from './ui/controlBar';
+import { DeckView } from './ui/decks';
+import { $, hydrate } from './ui/dom';
+import { SettingsPanel } from './ui/settings';
+import { SHORTCUTS } from './ui/shortcuts';
+import { States, type Notice } from './ui/states';
 
-const video = document.getElementById('video') as HTMLVideoElement;
-const canvas = document.getElementById('stage') as HTMLCanvasElement;
-const ctx = canvas.getContext('2d')!;
-const app = document.getElementById('app')!;
+interface DemoTrack {
+  file: string;
+  title: string;
+  artist: string;
+}
+
+const BASE = import.meta.env.BASE_URL;
+const video = $<HTMLVideoElement>('video');
+const canvas = $<HTMLCanvasElement>('stage');
+const fileInput = $<HTMLInputElement>('file-input');
+
+const settings: Settings = loadSettings();
+const states = new States();
 const tracker = new Tracker();
-let hands: RawHand[] = [];
+let reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', (e) => (reducedMotion = e.matches));
 
-function resize() {
-  const dpr = Math.min(devicePixelRatio || 1, 2);
-  canvas.width = innerWidth * dpr;
-  canvas.height = innerHeight * dpr;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+hydrate(document);
+
+// Fetch the demo list and the hand model early so Start feels instant.
+const demos: Promise<DemoTrack[]> = fetch(`${BASE}tracks/demo.json`)
+  .then((r) => (r.ok ? r.json() : []))
+  .catch(() => []);
+
+let trackerProgress = 0;
+let trackerLoading: Promise<void> | null = null;
+function preloadTracker(): Promise<void> {
+  if (tracker.ready) return Promise.resolve();
+  trackerLoading ??= tracker
+    .load((p) => {
+      trackerProgress = p;
+      if (app?.mode === 'camera') states.setProgress(p);
+    })
+    .finally(() => (trackerLoading = null));
+  return trackerLoading;
 }
-addEventListener('resize', resize);
-resize();
+// Only the downloads happen up front; the GPU graph starts with the camera.
+if (cameraSupported() && typeof WebAssembly !== 'undefined') tracker.prefetch((p) => (trackerProgress = p)).catch(() => {});
 
-function toScreen(nx: number, ny: number): [number, number] {
-  const W = innerWidth, H = innerHeight;
-  const vw = video.videoWidth || 16, vh = video.videoHeight || 9;
-  const s = Math.max(W / vw, H / vh);
-  const x = (W - vw * s) / 2 + nx * vw * s;
-  return [W - x, (H - vh * s) / 2 + ny * vh * s];
+const UNSUPPORTED =
+  'Your browser can’t use the camera here. Open the site in a recent Chrome, Edge, Safari or Firefox over HTTPS, or use the keyboard and mouse.';
+const NO_AUDIO = 'Your browser doesn’t support Web Audio, which Air DJ needs. Try a recent Chrome, Edge, Safari or Firefox.';
+
+if (!('AudioContext' in window) && !('webkitAudioContext' in window)) {
+  states.showUnsupportedStart(NO_AUDIO);
+  $('btn-keys').hidden = true;
+} else if (!cameraSupported() || typeof WebAssembly === 'undefined') {
+  states.showUnsupportedStart(UNSUPPORTED);
 }
 
-function draw() {
-  ctx.clearRect(0, 0, innerWidth, innerHeight);
-  ctx.strokeStyle = 'rgb(255 255 255 / 0.6)';
-  ctx.lineWidth = 1.5;
-  for (const h of hands) {
-    for (const c of HAND_CONNECTIONS) {
-      const [ax, ay] = toScreen(h.points[c.start].x, h.points[c.start].y);
-      const [bx, by] = toScreen(h.points[c.end].x, h.points[c.end].y);
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(bx, by);
-      ctx.stroke();
+// ---------- The running app (created on Start, inside the user gesture) ----------
+
+class App {
+  readonly engine = new AudioEngine();
+  readonly actions: Actions;
+  readonly views: Record<DeckId, DeckView>;
+  readonly bar: ControlBar;
+  readonly panel: SettingsPanel;
+  readonly renderer: Renderer;
+  mode: 'camera' | 'keys' = 'keys';
+  hands: RawHand[] = [];
+  private loadTarget: DeckId = 'A';
+  private masterHeld = false;
+  private lastFrame = performance.now();
+
+  constructor() {
+    const self = this;
+    this.actions = new Actions({
+      engine: this.engine,
+      settings,
+      update: (p) => this.update(p),
+      openFile: (d) => this.openFile(d),
+      loadDemos: () => void this.loadDemos(),
+      toggleRecord: () => void this.toggleRecord(),
+      offerTempo: (d, bpm, apply) => states.showToast(`Tapped ${bpm.toFixed(1)} BPM for Deck ${d}`, { label: 'Apply', run: apply }),
+    });
+    const viewHost = {
+      actions: this.actions,
+      engine: this.engine,
+      settings,
+      loadFile: (f: File, d: DeckId) => void self.loadFile(f, d),
+    };
+    this.views = { A: new DeckView('A', viewHost), B: new DeckView('B', viewHost) };
+    $('waves').append(this.views.A.lane, this.views.B.lane);
+    this.bar = new ControlBar({
+      actions: this.actions,
+      engine: this.engine,
+      settings,
+      loadDemos: () => void this.loadDemos(),
+      toggleGuide: () => states.showToast('The gesture guide arrives with the gestures.'),
+      toggleSettings: () => this.panel.toggle(),
+    });
+    this.panel = new SettingsPanel({
+      settings,
+      engine: this.engine,
+      update: (p) => this.update(p),
+      replayTutorial: () => {},
+    });
+    this.renderer = new Renderer(canvas, this.engine, this.views);
+    this.engine.decks.A.onChange = () => this.panel.syncGrid();
+    this.engine.decks.B.onChange = () => this.panel.syncGrid();
+    this.applySettings();
+    this.bindGlobal();
+    window.addEventListener('resize', () => this.onResize());
+    this.onResize();
+    requestAnimationFrame((t) => this.frame(t));
+  }
+
+  update(patch: Partial<Settings>) {
+    Object.assign(settings, patch);
+    saveSettings(settings);
+    this.applySettings(patch);
+  }
+
+  private applySettings(patch: Partial<Settings> = settings) {
+    const e = this.engine;
+    e.quantize = settings.quantize;
+    if (patch.tempoRange !== undefined) e.setTempoRange(settings.tempoRange / 100);
+    if (patch.keyLock !== undefined) e.setKeyLock(settings.keyLock);
+    states.app.dataset.video = settings.showVideo ? 'on' : 'off';
+    states.app.dataset.mirror = settings.mirror ? 'on' : 'off';
+    this.panel.sync(settings);
+  }
+
+  // ---------- Loading ----------
+
+  openFile(deck: DeckId) {
+    this.loadTarget = deck;
+    fileInput.value = '';
+    fileInput.click();
+  }
+
+  onFileChosen() {
+    const f = fileInput.files?.[0];
+    if (f) void this.loadFile(f, this.loadTarget);
+  }
+
+  async loadFile(file: File, deck: DeckId, force = false) {
+    const d = this.engine.decks[deck];
+    if (!force && d.playing) {
+      states.showToast(`Deck ${deck} is playing`, { label: 'Load anyway', run: () => void this.loadFile(file, deck, true) });
+      return;
+    }
+    await this.load(deck, file, file.name);
+  }
+
+  private async load(deck: DeckId, source: File | { url: string; title: string; artist: string }, name: string) {
+    const view = this.views[deck];
+    view.setLoading(0);
+    try {
+      const track = await this.engine.loadTrack(source, (p) => view.setLoading(p.p));
+      this.engine.decks[deck].load(track);
+      if (track.confidence < 0.15) states.showToast(`Deck ${deck}: tempo is a guess (${track.bpm.toFixed(1)}). Check it in Settings.`);
+    } catch (err) {
+      const again = { label: 'Choose another file', run: () => this.openFile(deck) };
+      const cancel = { label: 'Cancel', run: () => {} };
+      if (err instanceof DecodeError) {
+        states.showNotice({ title: 'That file couldn’t be decoded', body: `Your browser can’t read “${name}”. Try an MP3, WAV or M4A file.`, primary: again, secondary: cancel });
+      } else {
+        states.showNotice({ title: 'The track didn’t load', body: 'Something went wrong reading it. Check your connection or try another file.', primary: again, secondary: cancel });
+      }
+    } finally {
+      view.setLoading(null);
     }
   }
-  requestAnimationFrame(draw);
+
+  async loadDemos() {
+    const list = await demos;
+    if (list.length < 2) {
+      states.showNotice({
+        title: 'Demo tracks aren’t available',
+        body: 'They couldn’t be downloaded. Load your own files instead.',
+        primary: { label: 'Load a file', run: () => this.openFile('A') },
+        secondary: { label: 'Close', run: () => {} },
+      });
+      return;
+    }
+    await Promise.all(
+      (['A', 'B'] as DeckId[]).map((d, i) => {
+        if (this.engine.decks[d].playing) return Promise.resolve();
+        const t = list[i];
+        return this.load(d, { url: `${BASE}tracks/${t.file}`, title: t.title, artist: t.artist }, t.title);
+      }),
+    );
+  }
+
+  // ---------- Recording ----------
+
+  async toggleRecord() {
+    const e = this.engine;
+    if (!e.recordingSupported) {
+      states.showToast('Recording isn’t supported in this browser');
+      return;
+    }
+    if (!e.recording) {
+      e.startRecording();
+      states.showToast('Recording the mix');
+      return;
+    }
+    const out = await e.stopRecording();
+    if (!out) return;
+    const url = URL.createObjectURL(out.blob);
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `air-dj-mix-${stamp}.${out.ext}`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    states.showToast('Mix saved to your downloads');
+  }
+
+  // ---------- Keyboard and global events ----------
+
+  private bindGlobal() {
+    window.addEventListener('keydown', (e) => this.onKey(e, true));
+    window.addEventListener('keyup', (e) => this.onKey(e, false));
+    window.addEventListener('blur', () => this.releaseHolds());
+
+    // Drag and drop anywhere: left half loads A, right half loads B.
+    const target = $('drop-target');
+    const halves = [...target.querySelectorAll<HTMLElement>('.drop-target__half')];
+    let depth = 0;
+    window.addEventListener('dragenter', (e) => {
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      depth++;
+      target.hidden = false;
+    });
+    window.addEventListener('dragleave', () => {
+      depth = Math.max(0, depth - 1);
+      if (!depth) target.hidden = true;
+    });
+    window.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      const right = e.clientX > window.innerWidth / 2;
+      halves[0].toggleAttribute('data-over', !right);
+      halves[1].toggleAttribute('data-over', right);
+    });
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      depth = 0;
+      target.hidden = true;
+      const f = e.dataTransfer?.files[0];
+      if (f) void this.loadFile(f, e.clientX > window.innerWidth / 2 ? 'B' : 'A');
+    });
+    // Deck-specific drops stop propagation, so hide the overlay for those too.
+    document.addEventListener('drop', () => (target.hidden = true), true);
+  }
+
+  private releaseHolds() {
+    for (const d of ['A', 'B'] as DeckId[]) {
+      this.engine.decks[d].setScrub(0);
+      this.engine.decks[d].setNudge(0);
+      this.actions.roll(d, null);
+    }
+    this.bar.holdCrossfader(0);
+    this.masterHeld = false;
+  }
+
+  private onKey(e: KeyboardEvent, down: boolean) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    if (target instanceof HTMLInputElement && (target.type === 'text' || target.type === 'range')) return;
+
+    if (down && e.key === 'Escape') {
+      if (this.panel.isOpen) this.panel.toggle(false);
+      else if (states.noticeOpen) states.hideNotice();
+      else states.hideToast();
+      return;
+    }
+    if (states.noticeOpen) return;
+
+    const sc = SHORTCUTS.find((s) => s.code === e.code);
+    if (!sc) return;
+    // Let focused sliders keep their arrow keys.
+    if (sc.code.startsWith('Arrow') && target?.getAttribute('role') === 'slider') return;
+    if (sc.action === 'panic' && target?.closest('input')) return;
+    e.preventDefault();
+    if (down && e.repeat) return;
+    if (!down && !sc.hold) return;
+
+    const a = this.actions;
+    const d = sc.deck!;
+    let msg = '';
+    switch (sc.action) {
+      case 'play': msg = a.play(d); break;
+      case 'cue': msg = a.cue(d); break;
+      case 'sync': msg = a.sync(d); break;
+      case 'loop': a.loop(d); break;
+      case 'loopHalf': a.resizeLoop(d, 0.5); break;
+      case 'loopDouble': a.resizeLoop(d, 2); break;
+      case 'jumpBack': a.jump(d, -1); break;
+      case 'jumpFwd': a.jump(d, 1); break;
+      case 'echo': a.toggleEcho(d); break;
+      case 'fx2': a.toggleFx2(d); break;
+      case 'roll': a.roll(d, down ? 0.25 : null); break;
+      case 'nudgeDown':
+      case 'nudgeUp': {
+        const dir = sc.action === 'nudgeUp' ? 1 : -1;
+        this.engine.decks[d].setScrub(down ? dir : 0);
+        if (!down) this.engine.decks[d].setNudge(0);
+        a.focus = d;
+        break;
+      }
+      case 'hot1': case 'hot2': case 'hot3': case 'hot4': {
+        const i = Number(sc.action.slice(3)) - 1;
+        msg = e.shiftKey ? a.clearHotCue(d, i) : a.hotCue(d, i);
+        if (!msg.endsWith('set') && !msg.endsWith('cleared')) msg = '';
+        break;
+      }
+      case 'load': a.load(d); break;
+      case 'xfadeLeft': this.bar.holdCrossfader(down ? -1 : 0); break;
+      case 'xfadeRight': this.bar.holdCrossfader(down ? 1 : 0); break;
+      case 'masterFilter':
+        this.masterHeld = down;
+        if (!down) this.engine.setMasterFilter(0, 0.25);
+        break;
+      case 'drop': msg = a.drop(); break;
+      case 'tap': msg = a.tap(); break;
+      case 'panic': msg = a.panic(); break;
+      case 'record': a.record(); break;
+      case 'quantize': msg = a.quantize(); break;
+      case 'keyLock': msg = a.keyLock(); break;
+      case 'guide': states.showToast('The gesture guide arrives with the gestures.'); break;
+      case 'settings': this.panel.toggle(); break;
+      case 'debug': this.toggleDebug(); break;
+    }
+    // Keyboard actions show a toast only when the result isn't visible elsewhere.
+    if (msg && /range|first|No track|set|cleared|BPM|Tap|Quantize|Key lock|Stopped|Synced|matched|Drop/.test(msg)) states.showToast(msg);
+  }
+
+  // ---------- Debug ----------
+
+  private debug = $('debug');
+  toggleDebug() {
+    this.debug.hidden = !this.debug.hidden;
+  }
+
+  // ---------- Frame ----------
+
+  private frame(now: number) {
+    const dt = Math.min(0.1, (now - this.lastFrame) / 1000);
+    this.lastFrame = now;
+    if (this.masterHeld) this.engine.setMasterFilter(Math.min(0.9, this.engine.masterFilter + dt * 0.6), 0.03);
+
+    this.views.A.update(reducedMotion);
+    this.views.B.update(reducedMotion);
+    this.bar.update(dt);
+    this.renderer.drawWaveforms();
+    this.renderer.clearStage();
+    if (!this.debug.hidden) {
+      this.debug.textContent = `${this.engine.outputLatencyMs.toFixed(1)} ms audio output`;
+    }
+    requestAnimationFrame((t) => this.frame(t));
+  }
+
+  private onResize() {
+    this.renderer.resize(window.innerWidth, window.innerHeight);
+    const root = document.documentElement.style;
+    root.setProperty('--deck-stack-h', `${$('deck-b').offsetHeight}px`);
+    const waves = $('waves');
+    root.setProperty('--waves-h', waves.hidden ? '0px' : `${waves.offsetHeight + 8}px`);
+  }
 }
 
-function onFrame(now: number) {
-  hands = tracker.detect(video, now);
-  video.requestVideoFrameCallback(onFrame);
+let app: App | null = null;
+fileInput.addEventListener('change', () => app?.onFileChosen());
+
+// ---------- Start flow ----------
+
+let starting = false;
+
+function boot(): App | null {
+  try {
+    app ??= new App();
+    return app;
+  } catch {
+    states.showNotice({
+      title: 'Audio couldn’t start',
+      body: NO_AUDIO,
+      primary: { label: 'Reload', run: () => location.reload() },
+    });
+    return null;
+  }
 }
 
-document.getElementById('btn-start')!.addEventListener('click', async () => {
-  await Promise.all([startCamera(video), tracker.load(() => {})]);
-  app.dataset.screen = 'play';
-  app.dataset.camera = 'on';
-  app.dataset.mirror = 'on';
-  video.requestVideoFrameCallback(onFrame);
-  requestAnimationFrame(draw);
-});
+async function unlock(a: App): Promise<boolean> {
+  try {
+    await a.engine.unlock();
+    a.update({});
+    return true;
+  } catch {
+    states.showNotice({
+      title: 'Audio couldn’t start',
+      body: 'Your browser blocked audio. Click to try again.',
+      primary: { label: 'Try again', run: () => void unlock(a) },
+    });
+    return false;
+  }
+}
+
+async function startWithCamera() {
+  if (starting) return;
+  starting = true;
+  states.setStartBusy(true);
+  const a = boot();
+  if (!a) return;
+  const audioOk = unlock(a);
+  const camera = startCamera(video).then(
+    () => null,
+    (err: unknown) => (err instanceof CameraError ? err.kind : ('unknown' as CameraErrorKind)),
+  );
+  const [ok, cameraErr] = await Promise.all([audioOk, camera]);
+  starting = false;
+  states.setStartBusy(false);
+  if (!ok) return;
+  if (cameraErr) {
+    states.showNotice(cameraNotice(cameraErr));
+    return;
+  }
+  a.mode = 'camera';
+  enterPlay(a);
+  states.setCamera(true);
+  void loadTracker(a);
+}
+
+async function startKeysOnly() {
+  const a = boot();
+  if (!a || !(await unlock(a))) return;
+  a.mode = 'keys';
+  enterPlay(a);
+  states.setCamera(false);
+  states.setHint('Keyboard and mouse mode', cameraSupported() ? { action: { label: 'Use camera', run: () => void retryCamera(a) } } : {});
+}
+
+async function retryCamera(a: App) {
+  states.setHint(null);
+  try {
+    await startCamera(video);
+  } catch (err) {
+    states.showNotice(cameraNotice(err instanceof CameraError ? err.kind : 'unknown'));
+    return;
+  }
+  a.mode = 'camera';
+  states.setCamera(true);
+  void loadTracker(a);
+}
+
+function enterPlay(a: App) {
+  states.showPlay();
+  window.dispatchEvent(new Event('resize'));
+  if (($('opt-demo') as HTMLInputElement).checked) void a.loadDemos();
+}
+
+function cameraNotice(kind: CameraErrorKind): Notice {
+  const keys = { label: 'Use keyboard and mouse', run: () => void startKeysOnly() };
+  const retry = { label: 'Try again', run: () => void (app?.mode === 'keys' && app ? retryCamera(app) : startWithCamera()) };
+  switch (kind) {
+    case 'denied':
+      return { title: 'Camera access is blocked', body: 'Allow camera access for this site in your browser’s settings, then try again.', primary: retry, secondary: keys };
+    case 'not-found':
+      return { title: 'No camera found', body: 'Connect a camera and try again, or mix with the keyboard and mouse.', primary: retry, secondary: keys };
+    case 'in-use':
+      return { title: 'Your camera is busy', body: 'Close other apps that are using the camera, then try again.', primary: retry, secondary: keys };
+    case 'unsupported':
+      return { title: 'Camera isn’t available', body: UNSUPPORTED, primary: keys };
+    default:
+      return { title: 'The camera didn’t start', body: 'Something went wrong starting the camera. Try again, or mix with the keyboard and mouse.', primary: retry, secondary: keys };
+  }
+}
+
+function loadTracker(a: App): Promise<void> {
+  const ready = () => {
+    states.setProgress(null);
+    states.setHint(null);
+  };
+  if (tracker.ready) {
+    ready();
+    return Promise.resolve();
+  }
+  states.setProgress(trackerProgress);
+  states.setHint('Loading hand tracking…');
+  return preloadTracker().then(ready, () => {
+    states.setProgress(null);
+    states.setHint(null);
+    states.showNotice({
+      title: 'Hand tracking couldn’t load',
+      body: 'Check your connection and try again. The keyboard and mouse still work.',
+      primary: { label: 'Try again', run: () => void loadTracker(a) },
+      secondary: { label: 'Use keyboard and mouse', run: () => states.setHint('Keyboard and mouse mode') },
+    });
+  });
+}
+
+$('btn-start').addEventListener('click', () => void startWithCamera());
+$('btn-keys').addEventListener('click', () => void startKeysOnly());

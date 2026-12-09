@@ -4,27 +4,168 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Air DJ</title>
+    <meta name="description" content="A two-deck DJ mixer you play with hand gestures through your webcam. Video and audio never leave your device." />
     <meta name="theme-color" content="#0a0a0b" />
     <meta name="color-scheme" content="dark" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Air DJ" />
+    <meta property="og:description" content="Mix two tracks with your hands. A gesture-controlled DJ mixer that runs in your browser." />
+    <meta property="og:url" content="https://amuad06.github.io/air-dj/" />
+    <meta property="og:image" content="https://amuad06.github.io/air-dj/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Air DJ: two decks and their waveforms over a dimmed webcam view." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Air DJ" />
+    <meta name="twitter:description" content="Mix two tracks with your hands, right in the browser." />
+    <meta name="twitter:image" content="https://amuad06.github.io/air-dj/og.png" />
   </head>
   <body>
-    <div class="app" id="app" data-screen="start">
+    <div class="app" id="app" data-screen="start" data-camera="off">
       <video class="video" id="video" playsinline muted aria-hidden="true"></video>
       <canvas class="stage" id="stage" aria-hidden="true"></canvas>
+
       <div class="progress" id="progress" role="progressbar" aria-label="Loading hand tracking" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
         <div class="progress__bar" id="progress-bar"></div>
       </div>
+
+      <!-- Control bar -->
+      <header class="bar glass" id="bar" aria-label="Controls" hidden>
+        <div class="bar__group">
+          <button class="btn btn--text" id="btn-load" data-icon="folder" data-tip="Load a track" aria-haspopup="menu" aria-expanded="false" aria-controls="load-menu"><span class="bar__label">Load</span></button>
+          <div class="menu glass" id="load-menu" role="menu" aria-label="Load" hidden>
+            <button class="menu__item" role="menuitem" data-load="A"><span class="dot dot--a" aria-hidden="true"></span>File to Deck A<kbd>[</kbd></button>
+            <button class="menu__item" role="menuitem" data-load="B"><span class="dot dot--b" aria-hidden="true"></span>File to Deck B<kbd>]</kbd></button>
+            <button class="menu__item" role="menuitem" data-load="demo"><span class="dot" aria-hidden="true"></span>Demo tracks on both</button>
+          </div>
+        </div>
+        <span class="bar__divider" aria-hidden="true"></span>
+        <div class="bar__group">
+          <button class="btn btn--icon btn--record" id="btn-record" data-icon="circle" data-tip="Record the mix" data-kbd="R" aria-label="Record the mix" aria-keyshortcuts="R" aria-pressed="false"></button>
+          <span class="rec-time" id="rec-time" aria-live="off" hidden>0:00</span>
+          <button class="btn btn--text btn--toggle" id="btn-quantize" data-icon="magnet" data-tip="Snap actions to the beat" data-kbd="U" aria-keyshortcuts="U" aria-pressed="true"><span class="bar__label">Quantize</span></button>
+        </div>
+        <span class="bar__divider" aria-hidden="true"></span>
+        <div class="bar__group">
+          <button class="btn btn--icon" id="btn-guide" data-icon="hand" data-tip="Gesture guide" data-kbd="G" aria-label="Gesture guide" aria-keyshortcuts="G" aria-expanded="false" aria-controls="guide"></button>
+          <button class="btn btn--icon" id="btn-settings" data-icon="settings" data-tip="Settings" data-kbd="," aria-label="Settings" aria-keyshortcuts="," aria-expanded="false" aria-controls="settings"></button>
+        </div>
+      </header>
+
+      <div class="hint" id="hint" role="status" aria-live="polite" hidden>
+        <span class="hint__dot" aria-hidden="true"></span>
+        <span id="hint-text"></span>
+        <button class="hint__action" id="hint-action" hidden></button>
+      </div>
+
+      <div class="toast glass" id="toast" role="status" aria-live="polite" hidden>
+        <span class="toast__text" id="toast-text"></span>
+        <button class="btn btn--secondary btn--sm" id="toast-action" hidden></button>
+      </div>
+
+      <!-- Waveforms -->
+      <section class="waves" id="waves" aria-label="Waveforms" hidden></section>
+
+      <!-- Decks -->
+      <section class="deck glass" id="deck-a" data-deck="A" aria-label="Deck A" hidden></section>
+      <section class="deck glass" id="deck-b" data-deck="B" aria-label="Deck B" hidden></section>
+
+      <!-- Crossfader -->
+      <div class="mixer glass" id="mixer" hidden>
+        <span class="mixer__end mixer__end--a" aria-hidden="true">A</span>
+        <div class="xfader" id="xfader" role="slider" tabindex="0" aria-label="Crossfader" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Center" aria-keyshortcuts="ArrowLeft ArrowRight" data-dwell>
+          <div class="xfader__track"><div class="xfader__center"></div></div>
+          <div class="xfader__handle" id="xfader-handle"></div>
+        </div>
+        <span class="mixer__end mixer__end--b" aria-hidden="true">B</span>
+      </div>
+
+      <div class="drop-target" id="drop-target" aria-hidden="true" hidden>
+        <div class="drop-target__half" data-deck="A"><span>Drop to load Deck A</span></div>
+        <div class="drop-target__half" data-deck="B"><span>Drop to load Deck B</span></div>
+      </div>
+
+      <input type="file" id="file-input" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.oga,.opus,.flac,.webm" hidden />
+
+      <!-- Start screen -->
       <main class="start" id="start">
         <div class="start__inner">
+          <svg class="start__mark" width="56" height="56" viewBox="0 0 48 48" aria-hidden="true">
+            <rect x="0.5" y="0.5" width="47" height="47" rx="12" fill="#141416" stroke="rgba(255,255,255,0.08)" />
+            <circle cx="16" cy="20" r="7" fill="none" stroke="rgb(113 191 255)" stroke-width="3" />
+            <circle cx="32" cy="20" r="7" fill="none" stroke="rgb(238 151 201)" stroke-width="3" />
+            <rect x="11" y="33" width="26" height="3" rx="1.5" fill="rgba(255,255,255,0.12)" />
+            <rect x="21" y="30" width="6" height="9" rx="2" fill="#f97c3d" />
+          </svg>
           <h1 class="start__title">Air DJ</h1>
-          <p class="start__lede">A two-deck DJ mixer you play with your hands.</p>
-          <div class="start__actions">
+          <p class="start__lede" id="start-lede">A two-deck mixer you play with your hands. Your left hand runs Deck A, your right hand runs Deck B.</p>
+          <div class="start__actions" id="start-actions">
             <button class="btn btn--primary btn--lg" id="btn-start">Start</button>
+            <label class="check">
+              <input type="checkbox" id="opt-demo" checked />
+              <span class="check__box" aria-hidden="true"></span>
+              Use demo tracks
+            </label>
+            <button class="btn btn--ghost" id="btn-keys">Use keyboard and mouse only</button>
           </div>
           <p class="start__note">Video and audio are processed on your device and never leave it.</p>
         </div>
       </main>
+
+      <!-- Error and notice card -->
+      <section class="notice" id="notice" role="alertdialog" aria-modal="true" aria-labelledby="notice-title" aria-describedby="notice-body" hidden>
+        <div class="notice__card glass">
+          <h2 class="notice__title" id="notice-title"></h2>
+          <p class="notice__body" id="notice-body"></p>
+          <div class="notice__actions">
+            <button class="btn btn--primary" id="notice-primary"></button>
+            <button class="btn btn--ghost" id="notice-secondary"></button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tutorial -->
+      <section class="tutorial glass" id="tutorial" role="dialog" aria-labelledby="tutorial-title" aria-describedby="tutorial-body" hidden>
+        <div class="tutorial__art" id="tutorial-art" aria-hidden="true"></div>
+        <div class="tutorial__text">
+          <p class="tutorial__eyebrow" id="tutorial-eyebrow"></p>
+          <h2 class="tutorial__title" id="tutorial-title"></h2>
+          <p class="tutorial__body" id="tutorial-body"></p>
+          <p class="tutorial__status" id="tutorial-status" aria-live="polite"></p>
+        </div>
+        <div class="tutorial__footer">
+          <div class="tutorial__dots" id="tutorial-dots" aria-hidden="true"></div>
+          <div class="tutorial__actions">
+            <button class="btn btn--ghost btn--sm" id="tutorial-skip" data-dwell>Skip</button>
+            <button class="btn btn--secondary btn--sm" id="tutorial-next" data-dwell>Next</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Gesture guide -->
+      <aside class="sheet glass" id="guide" role="dialog" aria-labelledby="guide-title" aria-hidden="true" inert>
+        <div class="panel__header">
+          <h2 class="panel__title" id="guide-title">Gesture guide</h2>
+          <button class="btn btn--icon" id="btn-close-guide" data-icon="x" aria-label="Close gesture guide" data-tip="Close" data-kbd="Esc" data-dwell></button>
+        </div>
+        <div class="sheet__body" id="guide-body"></div>
+      </aside>
+
+      <!-- Settings panel -->
+      <aside class="panel glass" id="settings" role="dialog" aria-labelledby="settings-title" aria-hidden="true" inert>
+        <div class="panel__header">
+          <h2 class="panel__title" id="settings-title">Settings</h2>
+          <button class="btn btn--icon" id="btn-close-settings" data-icon="x" aria-label="Close settings" data-tip="Close" data-kbd="Esc" data-dwell></button>
+        </div>
+        <div class="panel__body" id="settings-body"></div>
+        <p class="panel__footer">Video and audio are processed on your device and never leave it.</p>
+      </aside>
+
+      <div class="practice" id="practice" aria-hidden="true" hidden></div>
+      <div class="debug" id="debug" aria-hidden="true" hidden></div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

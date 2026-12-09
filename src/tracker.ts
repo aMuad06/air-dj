@@ -56,16 +56,25 @@ export class Tracker {
   inferenceMs = 0;
   delegate: 'GPU' | 'CPU' = 'GPU';
 
-  async load(onProgress: (p: number) => void): Promise<void> {
-    // Weight the bar: WASM runtime ~20%, model download ~70%, init ~10%.
+  private assets: Promise<[Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>, Uint8Array]> | null = null;
+
+  /** Downloads the WASM runtime and the model (0..0.9 of the progress bar) without starting the GPU graph. */
+  prefetch(onProgress: (p: number) => void = () => {}) {
     onProgress(0.02);
-    const [fileset, model] = await Promise.all([
+    this.assets ??= Promise.all([
       FilesetResolver.forVisionTasks(`${BASE}mediapipe`).then((f) => {
         onProgress(0.2);
         return f;
       }),
       fetchModel((p) => onProgress(0.2 + p * 0.7)),
     ]);
+    this.assets.catch(() => (this.assets = null));
+    return this.assets;
+  }
+
+  /** Prefetches (if needed) and creates the landmarker: GPU delegate, CPU fallback. */
+  async load(onProgress: (p: number) => void): Promise<void> {
+    const [fileset, model] = await this.prefetch(onProgress);
     const create = (delegate: 'GPU' | 'CPU') =>
       HandLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetBuffer: model, delegate },
