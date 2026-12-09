@@ -145,7 +145,7 @@ export class SettingsPanel {
         t.addEventListener('click', run);
         return t;
       };
-      const tools = el('div', { class: 'deck-grid__tools' }, [
+      const tools = el('div', { class: 'deck-grid__tools deck-grid__tools--grid' }, [
         tool('÷2', `Halve deck ${id} BPM`, () => this.setGrid(id, (bpm) => bpm / 2)),
         tool('×2', `Double deck ${id} BPM`, () => this.setGrid(id, (bpm) => bpm * 2)),
         tool('Grid ‹', `Shift deck ${id} grid 10 ms earlier`, () => this.shiftGrid(id, -0.01)),

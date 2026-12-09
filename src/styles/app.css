@@ -1845,6 +1845,11 @@ kbd {
   gap: var(--space-1);
 }
 
+.deck-grid__tools--grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+
 .stepper--sm .bpm-input {
   width: 6ch;
 }
@@ -2303,4 +2308,11 @@ kbd {
 .panel.glass,
 .tutorial.glass {
   background: rgb(14 14 16 / 0.9);
+}
+
+/* Stacked decks on tall screens (tablets in portrait) have room for the mixer faders. */
+@media (max-width: 960px) and (min-height: 960px) {
+  .deck__mixer {
+    display: grid;
+  }
 }
