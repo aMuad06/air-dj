@@ -2297,3 +2297,10 @@ kbd {
   max-width: 380px;
   text-wrap: balance;
 }
+
+/* Reading surfaces sit over a moving camera image: make them nearly opaque. */
+.sheet.glass,
+.panel.glass,
+.tutorial.glass {
+  background: rgb(14 14 16 / 0.9);
+}

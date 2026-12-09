@@ -29,6 +29,14 @@ export class ControlBar {
     this.bind();
   }
 
+  get menuOpen() {
+    return !this.menu.hidden;
+  }
+
+  closeMenu() {
+    this.toggleMenu(false);
+  }
+
   private bind() {
     const a = this.h.actions;
     this.btnLoad.dataset.dwell = '';

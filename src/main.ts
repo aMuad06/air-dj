@@ -17,9 +17,11 @@ import { GestureMapper } from './mapping';
 import { ControlBar } from './ui/controlBar';
 import { DeckView } from './ui/decks';
 import { $, hydrate } from './ui/dom';
+import { Guide } from './ui/guide';
 import { SettingsPanel } from './ui/settings';
 import { SHORTCUTS } from './ui/shortcuts';
 import { States, type Notice } from './ui/states';
+import { Tutorial } from './ui/tutorial';
 
 interface DemoTrack {
   file: string;
@@ -87,6 +89,8 @@ class App {
   readonly bar: ControlBar;
   readonly panel: SettingsPanel;
   readonly renderer: Renderer;
+  readonly guide: Guide;
+  readonly tutorial: Tutorial;
   mode: 'camera' | 'keys' = 'keys';
   raw: RawHand[] = [];
   readonly features = new FeatureExtractor();
@@ -126,14 +130,17 @@ class App {
       settings,
       loadDemos: () => void this.loadDemos(),
       loadPair: () => this.openPair(),
-      toggleGuide: () => states.showToast('The gesture guide arrives with the gestures.'),
-      toggleSettings: () => this.panel.toggle(),
+      toggleGuide: () => this.toggleGuide(),
+      toggleSettings: () => {
+        if (!this.panel.isOpen) this.guide.toggle(false);
+        this.panel.toggle();
+      },
     });
     this.panel = new SettingsPanel({
       settings,
       engine: this.engine,
       update: (p) => this.update(p),
-      replayTutorial: () => {},
+      replayTutorial: (part) => this.replayTutorial(part),
     });
     this.renderer = new Renderer(canvas, this.engine, this.views);
     this.mapper = new GestureMapper({
@@ -143,7 +150,14 @@ class App {
       views: this.views,
       toScreen: (x, y) => this.toScreen(x, y),
       dismiss: () => this.dismiss(),
-      onEvent: () => {},
+      onEvent: (side, e) => this.tutorial.onEvent(side, e),
+    });
+    this.guide = new Guide(settings);
+    this.tutorial = new Tutorial({
+      settings,
+      mapper: this.mapper,
+      feats: () => this.feats,
+      deckHasTrack: (d) => !!this.engine.decks[d].track,
     });
     this.engine.decks.A.onChange = () => this.panel.syncGrid();
     this.engine.decks.B.onChange = () => this.panel.syncGrid();
@@ -169,6 +183,27 @@ class App {
     states.app.dataset.video = settings.showVideo ? 'on' : 'off';
     states.app.dataset.mirror = settings.mirror ? 'on' : 'off';
     this.panel.sync(settings);
+    this.guide?.sync();
+  }
+
+  toggleGuide(open?: boolean) {
+    if (open !== false && this.panel.isOpen) this.panel.toggle(false);
+    this.guide.toggle(open);
+  }
+
+  replayTutorial(part: 'basics' | 'advanced') {
+    this.panel.toggle(false);
+    this.guide.toggle(false);
+    if (this.mode !== 'camera') {
+      states.showToast('The tutorial needs the camera. Reload and choose Start to turn it on.');
+      return;
+    }
+    this.tutorial.start(part, false);
+  }
+
+  /** First run: teach the basics once hand tracking is ready. */
+  maybeStartTutorial() {
+    if (this.mode === 'camera' && !this.tutorial.basicsSeen && !this.tutorial.open) this.tutorial.start('basics');
   }
 
   // ---------- Loading ----------
@@ -349,7 +384,8 @@ class App {
     if (target instanceof HTMLInputElement && (target.type === 'text' || target.type === 'range')) return;
 
     if (down && e.key === 'Escape') {
-      if (this.panel.isOpen) this.panel.toggle(false);
+      if (this.guide.isOpen) this.guide.toggle(false);
+      else if (this.panel.isOpen) this.panel.toggle(false);
       else if (states.noticeOpen) states.hideNotice();
       else states.hideToast();
       return;
@@ -407,8 +443,11 @@ class App {
       case 'record': a.record(); break;
       case 'quantize': msg = a.quantize(); break;
       case 'keyLock': msg = a.keyLock(); break;
-      case 'guide': states.showToast('The gesture guide arrives with the gestures.'); break;
-      case 'settings': this.panel.toggle(); break;
+      case 'guide': this.toggleGuide(); break;
+      case 'settings':
+        if (!this.panel.isOpen) this.guide.toggle(false);
+        this.panel.toggle();
+        break;
       case 'debug': this.toggleDebug(); break;
     }
     // Keyboard actions show a toast only when the result isn't visible elsewhere.
@@ -467,6 +506,10 @@ class App {
 
   /** Wave: closes the topmost thing. Returns a label for the toast, or ''. */
   dismiss(): string {
+    if (this.guide.isOpen) {
+      this.guide.toggle(false);
+      return 'Closed guide';
+    }
     if (this.panel.isOpen) {
       this.panel.toggle(false);
       return 'Closed settings';
@@ -474,6 +517,12 @@ class App {
     if (states.toastOpen) {
       states.hideToast();
       return 'Dismissed';
+    }
+    const t = this.tutorial.dismiss();
+    if (t) return t;
+    if (this.bar.menuOpen) {
+      this.bar.closeMenu();
+      return 'Closed menu';
     }
     return '';
   }
@@ -497,6 +546,7 @@ class App {
     this.lastFrame = now;
     if (this.masterHeld) this.engine.setMasterFilter(Math.min(0.9, this.engine.masterFilter + dt * 0.6), 0.03);
 
+    this.tutorial.tick(now);
     this.views.A.update(reducedMotion);
     this.views.B.update(reducedMotion);
     this.bar.update(dt);
@@ -552,6 +602,8 @@ class App {
     const hands = Object.values(this.feats);
     if (hands.length) this.lastHandsAt = now;
     if (states.noticeOpen) return;
+    // The tutorial shows its own live status.
+    if (this.tutorial.open) return states.setHint(null);
     if (now - this.lastHandsAt > 1500 && now - this.trackingSince > 1500) {
       states.setHint('No hands detected. Raise both hands in front of the camera.', { tone: 'warn' });
     } else if (hands.length && hands.every((h) => h!.quality !== 'good')) {
@@ -686,6 +738,7 @@ function loadTracker(a: App): Promise<void> {
     states.setProgress(null);
     states.setHint(null);
     a.startDetection();
+    a.maybeStartTutorial();
   };
   if (tracker.ready) {
     ready();
